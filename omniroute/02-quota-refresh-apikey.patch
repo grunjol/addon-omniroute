@@ -1,17 +1,17 @@
 diff --git a/src/domain/quotaCache.ts b/src/domain/quotaCache.ts
-index 0d1e5e75..f05a95e2 100644
+index dd8005db9..cee52c84f 100644
 --- a/src/domain/quotaCache.ts
 +++ b/src/domain/quotaCache.ts
-@@ -41,7 +41,7 @@ import {
- import { selectAntigravityQuotaWindowNames } from "@omniroute/open-sse/services/antigravityQuotaFamily.ts";
+@@ -40,7 +40,7 @@ import { selectAntigravityQuotaWindowNames } from "@omniroute/open-sse/services/
  import { isClaudeExtraUsageAllowed } from "@/lib/providers/claudeExtraUsage";
+ import { filterCodexQuotaWindows } from "@omniroute/open-sse/services/codexQuotaWindowPolicy.ts";
  import { isCodexQuotaFilteringDisabled } from "@/lib/providers/codexQuotaFiltering";
 -import { resolveProviderId } from "@/shared/constants/providers";
 +import { resolveProviderId, USAGE_SUPPORTED_PROVIDERS } from "@/shared/constants/providers";
  import {
    claudeQuotaMatchesModel,
    isExplicitClaudeQuota429Text,
-@@ -815,7 +815,11 @@ export function setQuotaCache(
+@@ -878,7 +878,11 @@ export function setQuotaCache(
   * Get cached quota entry (returns null if not cached).
   */
  export function getQuotaCache(connectionId: string): QuotaCacheEntry | null {
@@ -23,8 +23,8 @@ index 0d1e5e75..f05a95e2 100644
 +  return getState().cache.get(connectionId) || hydrateQuotaCacheFromSnapshots(connectionId);
  }
  
- function hydrateQuotaCacheFromSnapshots(connectionId: string): QuotaCacheEntry | null {
-@@ -1085,7 +1089,18 @@ async function refreshEntry(entry: QuotaCacheEntry) {
+ /**
+@@ -1169,7 +1173,18 @@ async function refreshEntry(entry: QuotaCacheEntry) {
  
    try {
      const connection = await getCachedProviderConnectionById(entry.connectionId);

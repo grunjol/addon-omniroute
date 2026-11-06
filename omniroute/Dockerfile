@@ -5,19 +5,21 @@
 # compiled, so patching .ts files on a built image does nothing.
 FROM alpine/git AS source
 RUN apk add --no-cache patch
-ARG OMNROUTE_VERSION=v3.8.52
-# v3.8.52 tag == ad6f33f66bda34eba98645d3bdabbde294bc843 (verified 2026-10-19).
+ARG OMNROUTE_VERSION=v3.8.53
+# v3.8.53 tag == 599a2d832522badb1ee74b101caf966f131e8024 (verified 2026-11-06).
 # Tags are immutable; if a rebuild needs the exact same source, this SHA pins it.
 RUN git clone --depth 1 --branch ${OMNROUTE_VERSION} \
     https://github.com/diegosouzapw/OmniRoute.git /src
 # Add future patches here. Numeric prefixes fix the application order (the
 # `for` loop globs /patches/*.patch alphabetically).
-# NOTES as of v3.8.52:
+# NOTES as of v3.8.53:
 #  - upstream now ships its own reset-aware monthly window (fixed 25% blend,
 #    session 0.35 / weekly 0.65); patch 03 only adds the opt-in pace mode on
 #    top of those weights. `resetAwareMonthlyWeight` is no longer used.
 #  - quotaCache still drops non-oauth entries on refresh and getQuotaCache
-#    still misses SQLite snapshots (patch 02).
+#    still misses SQLite snapshots (patch 02). v3.8.53 added the read-through
+#    accessor `getQuotaCacheOrSnapshot` (#18541) but did not switch
+#    `getQuotaCache` to it, so patch 02 stays.
 #  - command-code usage now routes through the connection proxy; patch 05 is
 #    rebased onto that signature.
 # Re-check every patch with `patch --dry-run` after each upstream bump.
@@ -43,7 +45,10 @@ COPY 06-models-dev-commandcode-map.patch /patches/06-models-dev-commandcode-map.
 RUN cd /src && for p in /patches/*.patch; do patch -p1 < "$p"; done
 
 # ── Stage 2: base (replica of the official Dockerfile's `base` stage) ──────
-FROM node:26-trixie-slim AS base
+# Pinned to a patch release (upstream v3.8.53): the floating `26-trixie-slim`
+# tag shipped node 26.12.0, whose bundled root store still trusts the
+# compromised eMudhra intermediates. 26.12.1 is the first 26.x that rejects them.
+FROM node:26.12.1-trixie-slim AS base
 WORKDIR /app
 
 # Security-patched versions of the Debian (trixie) base-image packages at build time.
@@ -73,7 +78,12 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
 
 COPY --from=source /src/package*.json ./
 # Workspace package manifests MUST be present before `npm ci` (open-sse deps).
+# v3.8.53 adds the `packages/ui-kit` workspace (imported by the app via tsconfig
+# paths) and `packages/browser-pool` was already a workspace: copy both manifests
+# so npm materializes the links and resolves their deps instead of skipping them.
 COPY --from=source /src/open-sse/package.json ./open-sse/package.json
+COPY --from=source /src/packages/browser-pool/package.json ./packages/browser-pool/package.json
+COPY --from=source /src/packages/ui-kit/package.json ./packages/ui-kit/package.json
 COPY --from=source /src/scripts/build/postinstall.mjs ./scripts/build/postinstall.mjs
 COPY --from=source /src/scripts/build/postinstallSupport.mjs ./scripts/build/postinstallSupport.mjs
 COPY --from=source /src/scripts/build/native-binary-compat.mjs ./scripts/build/native-binary-compat.mjs
