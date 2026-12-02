@@ -5,22 +5,24 @@
 # compiled, so patching .ts files on a built image does nothing.
 FROM alpine/git AS source
 RUN apk add --no-cache patch
-ARG OMNROUTE_VERSION=v3.8.53
-# v3.8.53 tag == 599a2d832522badb1ee74b101caf966f131e8024 (verified 2026-11-06).
+ARG OMNROUTE_VERSION=v3.8.54
+# v3.8.54 tag == 1c880c5c95b3f0240d5e4c6c8f0947ec46b5d25e (verified 2026-12-02).
 # Tags are immutable; if a rebuild needs the exact same source, this SHA pins it.
 RUN git clone --depth 1 --branch ${OMNROUTE_VERSION} \
     https://github.com/diegosouzapw/OmniRoute.git /src
 # Add future patches here. Numeric prefixes fix the application order (the
 # `for` loop globs /patches/*.patch alphabetically).
-# NOTES as of v3.8.53:
-#  - upstream now ships its own reset-aware monthly window (fixed 25% blend,
+# NOTES as of v3.8.54:
+#  - upstream still ships its own reset-aware monthly window (fixed 25% blend,
 #    session 0.35 / weekly 0.65); patch 03 only adds the opt-in pace mode on
-#    top of those weights. `resetAwareMonthlyWeight` is no longer used.
-#  - quotaCache still drops non-oauth entries on refresh and getQuotaCache
-#    still misses SQLite snapshots (patch 02). v3.8.53 added the read-through
-#    accessor `getQuotaCacheOrSnapshot` (#18541) but did not switch
-#    `getQuotaCache` to it, so patch 02 stays.
-#  - command-code usage now routes through the connection proxy; patch 05 is
+#    top of those weights. `resetAwareMonthlyWeight` is still unused upstream.
+#  - quotaCache still drops non-oauth entries on refresh and getQuotaCache still
+#    misses SQLite snapshots (patch 02). v3.8.54 turned getQuotaCache body into
+#    a Codex owner-epoch check that returns early, and
+#    hydrateQuotaCacheFromSnapshots now calls getQuotaCache on entry: the patch
+#    must hydrate on the miss and read the map directly inside the hydrator, or
+#    the two functions recurse (Maximum call stack size exceeded).
+#  - command-code usage still routes through the connection proxy; patch 05 is
 #    rebased onto that signature.
 # Re-check every patch with `patch --dry-run` after each upstream bump.
 COPY 01-opencode-monthly-alias.patch /patches/01-opencode-monthly-alias.patch

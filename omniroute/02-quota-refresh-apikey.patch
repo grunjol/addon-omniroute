@@ -1,8 +1,8 @@
 diff --git a/src/domain/quotaCache.ts b/src/domain/quotaCache.ts
-index dd8005db9..cee52c84f 100644
+index 0a22d76a58..f8c597cc30 100644
 --- a/src/domain/quotaCache.ts
 +++ b/src/domain/quotaCache.ts
-@@ -40,7 +40,7 @@ import { selectAntigravityQuotaWindowNames } from "@omniroute/open-sse/services/
+@@ -48,7 +48,7 @@ import { selectAntigravityQuotaWindowNames } from "@omniroute/open-sse/services/
  import { isClaudeExtraUsageAllowed } from "@/lib/providers/claudeExtraUsage";
  import { filterCodexQuotaWindows } from "@omniroute/open-sse/services/codexQuotaWindowPolicy.ts";
  import { isCodexQuotaFilteringDisabled } from "@/lib/providers/codexQuotaFiltering";
@@ -11,20 +11,31 @@ index dd8005db9..cee52c84f 100644
  import {
    claudeQuotaMatchesModel,
    isExplicitClaudeQuota429Text,
-@@ -878,7 +878,11 @@ export function setQuotaCache(
+@@ -976,7 +976,11 @@ function recordCompleteReading(
   * Get cached quota entry (returns null if not cached).
   */
  export function getQuotaCache(connectionId: string): QuotaCacheEntry | null {
--  return getState().cache.get(connectionId) || null;
+-  const entry = getState().cache.get(connectionId);
 +  // Read in-memory first; fall back to the persisted SQLite snapshots so
 +  // quota-aware routing sees real provider data even before the first
 +  // ProviderLimitsSync / UI write populates the in-memory cache (mirrors
 +  // getQuotaWindowStatus which already hydrates from snapshots).
-+  return getState().cache.get(connectionId) || hydrateQuotaCacheFromSnapshots(connectionId);
- }
++  const entry = getState().cache.get(connectionId) || hydrateQuotaCacheFromSnapshots(connectionId);
+   if (!entry) return null;
+   if (entry.provider === "codex") {
+     const owner = readCodexQuotaOwner(connectionId);
+@@ -1014,7 +1018,9 @@ function codexSnapshotMatchesOwner(
  
- /**
-@@ -1169,7 +1173,18 @@ async function refreshEntry(entry: QuotaCacheEntry) {
+ function hydrateQuotaCacheFromSnapshots(connectionId: string): QuotaCacheEntry | null {
+   const { cache } = getState();
+-  const cached = getQuotaCache(connectionId);
++  // Read the map directly: getQuotaCache() delegates here on a miss (#4815), so
++  // calling it from inside this function would recurse.
++  const cached = cache.get(connectionId) || null;
+   if (cached) return cached;
+   const codexOwner = readCodexQuotaOwner(connectionId);
+ 
+@@ -1312,7 +1318,18 @@ async function refreshEntry(entry: QuotaCacheEntry) {
  
    try {
      const connection = await getCachedProviderConnectionById(entry.connectionId);

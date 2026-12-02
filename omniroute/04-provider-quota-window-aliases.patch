@@ -1,8 +1,8 @@
 diff --git a/open-sse/services/genericQuotaFetcher.ts b/open-sse/services/genericQuotaFetcher.ts
-index 7137867f..beb71ff7 100644
+index 460355b400..bbbb1d0ed5 100644
 --- a/open-sse/services/genericQuotaFetcher.ts
 +++ b/open-sse/services/genericQuotaFetcher.ts
-@@ -344,6 +344,23 @@ function normalizeQuotaWindows(
+@@ -398,6 +398,23 @@ function normalizeQuotaWindows(
      normalized.window7d = sevenDayWindow;
    }
  

@@ -1,5 +1,5 @@
 diff --git a/open-sse/services/combo/quotaScoring.ts b/open-sse/services/combo/quotaScoring.ts
-index 4a3a4127..01b799b2 100644
+index 24fcd3114d..3d338e4722 100644
 --- a/open-sse/services/combo/quotaScoring.ts
 +++ b/open-sse/services/combo/quotaScoring.ts
 @@ -26,6 +26,26 @@ const RESET_AWARE_WEEKLY_RESET_PRESSURE_WEIGHT = 0.75;
@@ -29,7 +29,7 @@ index 4a3a4127..01b799b2 100644
  const RESET_AWARE_DEFAULTS = {
    sessionWeight: 0.35,
    weeklyWeight: 0.65,
-@@ -64,6 +84,12 @@ function getDurationConfig(value: unknown, fallback: number, max: number): numbe
+@@ -74,6 +94,12 @@ function getDurationConfig(value: unknown, fallback: number, max: number): numbe
    return Math.min(max, Math.floor(numericValue));
  }
  
@@ -42,7 +42,7 @@ index 4a3a4127..01b799b2 100644
  export function resolveResetAwareConfig(config: Record<string, unknown> | null | undefined) {
    const sessionWeight = getWeightConfig(
      config?.resetAwareSessionWeight,
-@@ -80,6 +106,7 @@ export function resolveResetAwareConfig(config: Record<string, unknown> | null |
+@@ -90,6 +116,7 @@ export function resolveResetAwareConfig(config: Record<string, unknown> | null |
    return {
      sessionWeight: normalizedSessionWeight,
      weeklyWeight: 1 - normalizedSessionWeight,
@@ -50,7 +50,7 @@ index 4a3a4127..01b799b2 100644
      tieBand:
        getPercentConfig(config?.resetAwareTieBandPercent, RESET_AWARE_DEFAULTS.tieBandPercent) / 100,
      exhaustionGuard:
-@@ -317,6 +344,43 @@ function scoreQuotaWindow(
+@@ -340,6 +367,43 @@ function scoreQuotaWindow(
    return remainingWeight * normalizedRemaining + resetPressureWeight * resetPressure;
  }
  
@@ -94,7 +94,7 @@ index 4a3a4127..01b799b2 100644
  /**
   * Session and weekly windows use the same fallback as the score when absent.
   * Monthly quota participates only when its window is present.
-@@ -373,13 +437,25 @@ export function scoreResetAwareQuota(
+@@ -396,13 +460,25 @@ export function scoreResetAwareQuota(
    );
    let score = config.sessionWeight * sessionScore + config.weeklyWeight * weeklyScore;
    if (monthlyWindow && monthlyRemaining !== null) {
@@ -128,10 +128,10 @@ index 4a3a4127..01b799b2 100644
    }
  
 diff --git a/src/shared/validation/schemas/combo.ts b/src/shared/validation/schemas/combo.ts
-index 116f9ebc..94806af9 100644
+index 71ae4adc4e..0094632d56 100644
 --- a/src/shared/validation/schemas/combo.ts
 +++ b/src/shared/validation/schemas/combo.ts
-@@ -246,6 +246,10 @@ export const comboRuntimeConfigSchema = z
+@@ -265,6 +265,10 @@ export const comboRuntimeConfigSchema = z
      compositeTiers: compositeTiersSchema.optional(),
      resetAwareSessionWeight: z.coerce.number().min(0).max(100).optional(),
      resetAwareWeeklyWeight: z.coerce.number().min(0).max(100).optional(),
@@ -141,4 +141,4 @@ index 116f9ebc..94806af9 100644
 +    resetAwareMonthlyMode: z.enum(["pressure", "pace"]).optional(),
      resetAwareTieBandPercent: z.coerce.number().min(0).max(100).optional(),
      resetAwareExhaustionGuardPercent: z.coerce.number().min(0).max(100).optional(),
-     quotaWeightedFloorPercent: z.coerce.number().min(0).max(100).optional(),
+     resetAwareNoQuotaFloor: z.coerce.number().min(0).max(1).optional(),

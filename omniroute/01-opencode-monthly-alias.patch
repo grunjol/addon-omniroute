@@ -1,8 +1,8 @@
 diff --git a/open-sse/services/combo/quotaScoring.ts b/open-sse/services/combo/quotaScoring.ts
-index 4a3a4127..742b4f21 100644
+index 5c1f657aa8..24fcd3114d 100644
 --- a/open-sse/services/combo/quotaScoring.ts
 +++ b/open-sse/services/combo/quotaScoring.ts
-@@ -252,7 +252,13 @@ function getWindowsMapQuotaWindow(
+@@ -269,7 +269,13 @@ function getWindowsMapQuotaWindow(
    windowName: ResetWindowName
  ): QuotaWindowSnapshot | null {
    const candidates = getQuotaWindowEntries(quota).filter(

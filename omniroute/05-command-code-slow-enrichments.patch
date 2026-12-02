@@ -1,5 +1,5 @@
 diff --git a/open-sse/services/usage/command-code.ts b/open-sse/services/usage/command-code.ts
-index 5882f981..a920286f 100644
+index 5882f981af..a920286fd3 100644
 --- a/open-sse/services/usage/command-code.ts
 +++ b/open-sse/services/usage/command-code.ts
 @@ -19,9 +19,28 @@ import { createQuotaFromUsage, parseResetTime, type UsageQuota } from "./quota.t

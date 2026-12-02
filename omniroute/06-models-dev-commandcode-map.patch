@@ -1,5 +1,5 @@
 diff --git a/src/lib/modelsDevSync/transform.ts b/src/lib/modelsDevSync/transform.ts
-index 0b8410132..3a587d843 100644
+index 0b84101329..3a587d8433 100644
 --- a/src/lib/modelsDevSync/transform.ts
 +++ b/src/lib/modelsDevSync/transform.ts
 @@ -173,6 +173,11 @@ export const MODELS_DEV_PROVIDER_MAP: Record<string, string[]> = {
@@ -16,7 +16,7 @@ index 0b8410132..3a587d843 100644
  
 diff --git a/tests/unit/models-dev-commandcode-map.test.ts b/tests/unit/models-dev-commandcode-map.test.ts
 new file mode 100644
-index 000000000..2752a8452
+index 0000000000..2752a84522
 --- /dev/null
 +++ b/tests/unit/models-dev-commandcode-map.test.ts
 @@ -0,0 +1,48 @@
