@@ -5,25 +5,33 @@
 # compiled, so patching .ts files on a built image does nothing.
 FROM alpine/git AS source
 RUN apk add --no-cache patch
-ARG OMNROUTE_VERSION=v3.8.54
-# v3.8.54 tag == 1c880c5c95b3f0240d5e4c6c8f0947ec46b5d25e (verified 2026-12-02).
+ARG OMNROUTE_VERSION=v3.8.55
+# v3.8.55 tag == dc272bfe1baa8171a375fb98dbb0a10e47d8e069 (verified 2026-12-09).
 # Tags are immutable; if a rebuild needs the exact same source, this SHA pins it.
+# NOTE: v3.8.54-hotfix.1 (d76ee27a, 2026-12-02) is a PARALLEL line on top of .54,
+# NOT an ancestor of .55. Its runtime fix (antigravity Argon entitlement for
+# Gemini 4) is already present in v3.8.55, so .55 is the correct base — do not
+# "upgrade" to the hotfix tag, it would drop everything .55 shipped.
 RUN git clone --depth 1 --branch ${OMNROUTE_VERSION} \
     https://github.com/diegosouzapw/OmniRoute.git /src
 # Add future patches here. Numeric prefixes fix the application order (the
 # `for` loop globs /patches/*.patch alphabetically).
-# NOTES as of v3.8.54:
+# NOTES as of v3.8.55:
 #  - upstream still ships its own reset-aware monthly window (fixed 25% blend,
 #    session 0.35 / weekly 0.65); patch 03 only adds the opt-in pace mode on
 #    top of those weights. `resetAwareMonthlyWeight` is still unused upstream.
+#    v3.8.55 grew the monthly area (+116 lines) but in `scoreExpiryFirstQuota`,
+#    not in `scoreResetAwareQuota`, and it still has no "pace" mode.
 #  - quotaCache still drops non-oauth entries on refresh and getQuotaCache still
-#    misses SQLite snapshots (patch 02). v3.8.54 turned getQuotaCache body into
-#    a Codex owner-epoch check that returns early, and
-#    hydrateQuotaCacheFromSnapshots now calls getQuotaCache on entry: the patch
-#    must hydrate on the miss and read the map directly inside the hydrator, or
-#    the two functions recurse (Maximum call stack size exceeded).
+#    misses SQLite snapshots (patch 02). getQuotaCache body is a Codex
+#    owner-epoch check that returns early, and hydrateQuotaCacheFromSnapshots
+#    calls getQuotaCache on entry: the patch must hydrate on the miss and read
+#    the map directly inside the hydrator, or the two functions recurse
+#    (Maximum call stack size exceeded).
 #  - command-code usage still routes through the connection proxy; patch 05 is
-#    rebased onto that signature.
+#    rebased onto that signature. v3.8.55 added PLAN_CREDIT_CAPS /
+#    PLAN_ID_ALIASES upstream (monthly cap per plan), which is a different
+#    concern from patch 05's slow-enrichment timeouts — both coexist.
 # Re-check every patch with `patch --dry-run` after each upstream bump.
 COPY 01-opencode-monthly-alias.patch /patches/01-opencode-monthly-alias.patch
 COPY 02-quota-refresh-apikey.patch /patches/02-quota-refresh-apikey.patch
@@ -50,7 +58,9 @@ RUN cd /src && for p in /patches/*.patch; do patch -p1 < "$p"; done
 # Pinned to a patch release (upstream v3.8.53): the floating `26-trixie-slim`
 # tag shipped node 26.12.0, whose bundled root store still trusts the
 # compromised eMudhra intermediates. 26.12.1 is the first 26.x that rejects them.
-FROM node:26.12.1-trixie-slim AS base
+# v3.8.55 bumps it to 26.13.0; keep in step with upstream so the bundled root
+# store and the base packages match the ones the release was validated against.
+FROM node:26.13.0-trixie-slim AS base
 WORKDIR /app
 
 # Security-patched versions of the Debian (trixie) base-image packages at build time.
