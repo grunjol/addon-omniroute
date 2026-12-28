@@ -52,6 +52,12 @@ COPY 05-command-code-slow-enrichments.patch /patches/05-command-code-slow-enrich
 # (without it every command-code call logs $0 in analytics even though models.dev
 # prices the whole catalog). Sync stays opt-in; the user pricing table still wins.
 COPY 06-models-dev-commandcode-map.patch /patches/06-models-dev-commandcode-map.patch
+# 07 backports upstream #23311 (shipped in v3.8.56): Command Code's Provider API
+# rejects requests without a per-conversation `CommandCode-Session-Id` header
+# (400 "Missing session ID"). The id is reused from the client session (opencode's
+# x-opencode-session / x-session-affinity) or derived from the conversation prefix.
+# DROP this patch when bumping to v3.8.56 or later.
+COPY 07-command-code-session-id.patch /patches/07-command-code-session-id.patch
 RUN cd /src && for p in /patches/*.patch; do patch -p1 < "$p"; done
 
 # ── Stage 2: base (replica of the official Dockerfile's `base` stage) ──────

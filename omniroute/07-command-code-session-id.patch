@@ -1,0 +1,600 @@
+diff --git a/open-sse/executors/commandCode.ts b/open-sse/executors/commandCode.ts
+index 31e30aef..4aa656ce 100644
+--- a/open-sse/executors/commandCode.ts
++++ b/open-sse/executors/commandCode.ts
+@@ -20,7 +20,7 @@ import {
+ import { applyReasoningEffortRecovery } from "./base/reasoningEffortRecovery.ts";
+ import { applyFieldDowngradeRecovery } from "./base/fieldDowngradeRecovery.ts";
+ import { peekCommandCodeCliStream } from "./commandCode/cliEmbeddedError.ts";
+-import { commandCodeSessionId } from "./commandCode/sessionId.ts";
++import { commandCodeSessionId, providerConversationParams } from "./commandCode/sessionId.ts";
+ 
+ type JsonRecord = Record<string, unknown>;
+ 
+@@ -1112,11 +1112,28 @@ export class CommandCodeExecutor extends BaseExecutor {
+     return { response, url: cliUrl, headers: cliHeaders, transformedBody: cliTransformedBody };
+   }
+ 
++  /** Conversation-stable CommandCode-Session-Id for this provider request. */
++  private sessionId(
++    body: unknown,
++    transformedBody: unknown,
++    credentials: ExecuteInput["credentials"],
++    clientHeaders: Record<string, string> | null | undefined
++  ): string {
++    const apiKey = credentials?.apiKey || credentials?.accessToken;
++    return commandCodeSessionId({
++      body,
++      params: providerConversationParams(transformedBody),
++      clientHeaders,
++      tenantKey: credentials?.connectionId || apiKey || "",
++    });
++  }
++
+   /** Headers for the flat provider endpoint (chat completions / responses). */
+   private buildProviderHeaders(input: {
+     model: string;
+     apiKey: string;
+     stream: boolean;
++    sessionId: string;
+     upstreamExtraHeaders?: Record<string, string>;
+     providerSpecificData?: unknown;
+   }): Record<string, string> {
+@@ -1124,6 +1141,7 @@ export class CommandCodeExecutor extends BaseExecutor {
+       "Content-Type": "application/json",
+       Authorization: `Bearer ${input.apiKey}`,
+       Accept: input.stream ? "text/event-stream" : "application/json",
++      "CommandCode-Session-Id": input.sessionId,
+     };
+     if (getModelTargetFormat("command-code", input.model) === "claude") {
+       headers["anthropic-version"] = ANTHROPIC_VERSION_HEADER;
+@@ -1157,10 +1175,12 @@ export class CommandCodeExecutor extends BaseExecutor {
+       : this.buildUrl(model);
+ 
+     const providerSpecificData = credentials?.providerSpecificData;
++    const sessionId = this.sessionId(sanitizedBody, transformedBody, credentials, clientHeaders);
+     const headers = this.buildProviderHeaders({
+       model,
+       apiKey,
+       stream,
++      sessionId,
+       upstreamExtraHeaders,
+       providerSpecificData,
+     });
+diff --git a/open-sse/executors/commandCode/sessionId.ts b/open-sse/executors/commandCode/sessionId.ts
+index 67dba7d8..8ac5694f 100644
+--- a/open-sse/executors/commandCode/sessionId.ts
++++ b/open-sse/executors/commandCode/sessionId.ts
+@@ -6,9 +6,9 @@
+  * reuses it on every turn; a fresh id per request makes each turn look like a new conversation
+  * and forces a full prefix re-cache. So the id is derived, not randomized:
+  *
+- *   1. an explicit client session (`prompt_cache_key`, then the shared header/body session
+- *      fields incl. Claude Code `metadata.user_id`) — reused as-is when it is already a UUID,
+- *      hashed into UUID shape otherwise;
++ *   1. an explicit client session (`prompt_cache_key`, then the native `CommandCode-Session-Id`
++ *      header, then the shared header/body session fields incl. Claude Code `metadata.user_id`)
++ *      — reused as-is when it is already a UUID, hashed into UUID shape otherwise;
+  *   2. otherwise the conversation-stable prefix (system text + first user turn), which does not
+  *      change while later turns are appended;
+  *   3. a random UUID only when there is nothing to key on.
+@@ -25,6 +25,7 @@ import { resolveOpencodeSessionIdentity } from "../../utils/opencodeSessionIdent
+ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+ const HASH_NAMESPACE = "omniroute:commandcode:";
+ const MAX_CLIENT_SESSION_LENGTH = 256;
++const NATIVE_SESSION_HEADER = "commandcode-session-id";
+ 
+ type JsonRecord = Record<string, unknown>;
+ 
+@@ -64,6 +65,24 @@ function hashedId(kind: string, tenantKey: string, value: string): string {
+   );
+ }
+ 
++function isClientSessionValue(value: unknown): value is string {
++  if (typeof value !== "string") return false;
++  const trimmed = value.trim();
++  if (!trimmed || trimmed.length > MAX_CLIENT_SESSION_LENGTH) return false;
++  return !/[\u0000-\u001f\u007f]/.test(trimmed);
++}
++
++/** Client-supplied native `CommandCode-Session-Id` header, any casing. */
++function nativeSessionHeader(
++  clientHeaders: Record<string, string> | null | undefined
++): string | undefined {
++  for (const [key, value] of Object.entries(clientHeaders ?? {})) {
++    if (key.toLowerCase() !== NATIVE_SESSION_HEADER) continue;
++    if (isClientSessionValue(value)) return value.trim();
++  }
++  return undefined;
++}
++
+ function explicitClientSession(
+   body: unknown,
+   clientHeaders: Record<string, string> | null | undefined
+@@ -74,6 +93,8 @@ function explicitClientSession(
+     const trimmed = cacheKey.trim();
+     if (trimmed) return trimmed;
+   }
++  const native = nativeSessionHeader(clientHeaders);
++  if (native) return native;
+   return resolveOpencodeSessionIdentity(clientHeaders, body);
+ }
+ 
+@@ -90,6 +111,91 @@ function conversationPrefix(params: CommandCodeSessionInput["params"]): string |
+   return `${system}\0${firstUserContent}`;
+ }
+ 
++function extractMessageText(content: unknown): string {
++  if (typeof content === "string") return content;
++  if (!Array.isArray(content)) return "";
++  return content
++    .filter(
++      (part): part is JsonRecord =>
++        !!part &&
++        typeof part === "object" &&
++        !Array.isArray(part) &&
++        ((part as JsonRecord).type === "text" || (part as JsonRecord).type === "input_text") &&
++        typeof (part as JsonRecord).text === "string"
++    )
++    .map((part) => part.text as string)
++    .join("\n");
++}
++
++function isJsonRecord(value: unknown): value is JsonRecord {
++  return !!value && typeof value === "object" && !Array.isArray(value);
++}
++
++/** Text of the `system` / `developer` entries of a message or input-item array. */
++function systemTextParts(entries: unknown[]): string[] {
++  const parts: string[] = [];
++  for (const entry of entries) {
++    if (!isJsonRecord(entry)) continue;
++    if (entry.role !== "system" && entry.role !== "developer") continue;
++    const text = extractMessageText(entry.content);
++    if (text) parts.push(text);
++  }
++  return parts;
++}
++
++function withSystem(
++  system: string,
++  messages: unknown[]
++): { system?: unknown; messages: unknown[] } {
++  return system ? { system, messages } : { messages };
++}
++
++/** Chat / Claude Messages body: `messages` array plus an optional top-level `system`. */
++function messagesProviderParams(
++  input: JsonRecord,
++  messages: unknown[]
++): { system?: unknown; messages: unknown[] } {
++  const parts = systemTextParts(messages);
++  const systemText = extractMessageText(input.system);
++  if (systemText) parts.push(systemText);
++  return withSystem(parts.join("\n\n"), messages);
++}
++
++/** Responses body: `instructions`, `system`/`developer` input items and `input`. */
++function responsesProviderParams(input: JsonRecord): {
++  system?: unknown;
++  messages: unknown[];
++} {
++  const parts: string[] = [];
++  if (typeof input.instructions === "string" && input.instructions) {
++    parts.push(input.instructions);
++  }
++  if (typeof input.input === "string") {
++    return withSystem(parts.join("\n\n"), [{ role: "user", content: input.input }]);
++  }
++  if (!Array.isArray(input.input)) return withSystem(parts.join("\n\n"), []);
++  const items = input.input.filter(isJsonRecord);
++  parts.push(...systemTextParts(items));
++  return withSystem(
++    parts.join("\n\n"),
++    items.map((item) => ({ role: item.role, content: item.content }))
++  );
++}
++
++/**
++ * Normalize a provider-path request body (Chat, Messages, or Responses) into
++ * the `{ system, messages }` shape consumed by `commandCodeSessionId()`.
++ */
++export function providerConversationParams(body: unknown): {
++  system?: unknown;
++  messages: unknown[];
++} {
++  if (!isJsonRecord(body)) return { messages: [] };
++  if (Array.isArray(body.messages)) return messagesProviderParams(body, body.messages);
++  if (body.input !== undefined) return responsesProviderParams(body);
++  return { messages: [] };
++}
++
+ /**
+  * The id to send as both `x-session-id` and envelope `threadId` on the CLI fallback.
+  * Same conversation + same tenant ⇒ same id; anything else ⇒ a different id.
+diff --git a/tests/unit/commandcode-provider-session-id.test.ts b/tests/unit/commandcode-provider-session-id.test.ts
+new file mode 100644
+index 00000000..5fdc405b
+--- /dev/null
++++ b/tests/unit/commandcode-provider-session-id.test.ts
+@@ -0,0 +1,380 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import fs from "node:fs";
++import os from "node:os";
++import path from "node:path";
++
++const TEST_DATA_DIR = fs.mkdtempSync(
++  path.join(os.tmpdir(), "omniroute-commandcode-provider-session-id-")
++);
++process.env.DATA_DIR = TEST_DATA_DIR;
++
++const { CommandCodeExecutor } = await import("../../open-sse/executors/commandCode.ts");
++const core = await import("../../src/lib/db/core.ts");
++const { __test_resetLearnedReasoningEffortCaps } =
++  await import("../../open-sse/services/learnedReasoningEffortCaps.ts");
++
++const originalFetch = globalThis.fetch;
++const MODEL = "deepseek/deepseek-v4-flash";
++const V4_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
++
++type ProviderCall = {
++  url: string;
++  headers: Record<string, string>;
++  body: Record<string, unknown>;
++};
++
++test.afterEach(() => {
++  globalThis.fetch = originalFetch;
++  __test_resetLearnedReasoningEffortCaps();
++});
++
++test.after(() => {
++  globalThis.fetch = originalFetch;
++  core.resetDbInstance();
++  fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
++});
++
++async function providerCall(
++  body: Record<string, unknown>,
++  options: {
++    model?: string;
++    credentials?: Record<string, unknown>;
++    clientHeaders?: Record<string, string>;
++    upstreamExtraHeaders?: Record<string, string>;
++  } = {}
++): Promise<ProviderCall> {
++  const calls: ProviderCall[] = [];
++  globalThis.fetch = async (url, init = {}) => {
++    const urlStr = String(url);
++    assert.match(urlStr, /\/provider\/v1\//);
++    calls.push({
++      url: urlStr,
++      headers: (init.headers || {}) as Record<string, string>,
++      body: JSON.parse(String(init.body)) as Record<string, unknown>,
++    });
++    return new Response(JSON.stringify({ ok: true }), {
++      status: 200,
++      headers: { "Content-Type": "application/json" },
++    });
++  };
++
++  await new CommandCodeExecutor().execute({
++    model: options.model ?? MODEL,
++    stream: false,
++    credentials: options.credentials ?? { apiKey: "cc_key_a", connectionId: "conn-a" },
++    clientHeaders: options.clientHeaders,
++    upstreamExtraHeaders: options.upstreamExtraHeaders,
++    body,
++  });
++
++  assert.equal(calls.length, 1, "expected exactly one /provider/v1/ call");
++  return calls[0];
++}
++
++function conversation(
++  extraTurns: Array<Record<string, unknown>> = [],
++  firstUser = "Fix the test."
++) {
++  return {
++    messages: [
++      { role: "system", content: "You are a coding agent." },
++      { role: "user", content: firstUser },
++      ...extraTurns,
++    ],
++  };
++}
++
++test("Provider chat sends a v4 UUID CommandCode-Session-Id header and no x-session-id", async () => {
++  const call = await providerCall(conversation());
++  assert.ok(call.url.endsWith("/provider/v1/chat/completions"));
++  assert.match(call.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.equal(call.headers["x-session-id"], undefined);
++});
++
++test("Provider chat keeps one CommandCode-Session-Id across turns and changes on a new opening", async () => {
++  const first = await providerCall(conversation());
++  const second = await providerCall(
++    conversation([
++      { role: "assistant", content: "Running the suite now." },
++      { role: "user", content: "Any update?" },
++    ])
++  );
++  const different = await providerCall(conversation([], "Write a changelog entry."));
++  assert.equal(second.headers["CommandCode-Session-Id"], first.headers["CommandCode-Session-Id"]);
++  assert.notEqual(
++    different.headers["CommandCode-Session-Id"],
++    first.headers["CommandCode-Session-Id"]
++  );
++});
++
++test("Provider chat isolates the same conversation across connectionIds", async () => {
++  const a = await providerCall(conversation(), {
++    credentials: { apiKey: "cc_key_a", connectionId: "conn-a" },
++  });
++  const b = await providerCall(conversation(), {
++    credentials: { apiKey: "cc_key_a", connectionId: "conn-b" },
++  });
++  assert.match(b.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.notEqual(b.headers["CommandCode-Session-Id"], a.headers["CommandCode-Session-Id"]);
++});
++
++test("Provider chat reuses an explicit prompt_cache_key UUID lowercased", async () => {
++  const key = "3F2504E0-4F89-41D3-9A0C-0305E82C3301";
++  const call = await providerCall({ ...conversation(), prompt_cache_key: key });
++  assert.equal(call.headers["CommandCode-Session-Id"], key.toLowerCase());
++});
++
++test("Provider chat hashes X-Claude-Code-Session-Id into a stable v4 UUID", async () => {
++  const clientHeaders = { "X-Claude-Code-Session-Id": "claude-code-session-7" };
++  const a = await providerCall(conversation(), { clientHeaders });
++  const b = await providerCall(conversation([], "Another opening."), { clientHeaders });
++  const unkeyed = await providerCall(conversation());
++  assert.match(a.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.notEqual(a.headers["CommandCode-Session-Id"], "claude-code-session-7");
++  assert.equal(b.headers["CommandCode-Session-Id"], a.headers["CommandCode-Session-Id"]);
++  assert.notEqual(a.headers["CommandCode-Session-Id"], unkeyed.headers["CommandCode-Session-Id"]);
++});
++
++test("Provider Claude model routes to /provider/v1/messages and carries CommandCode-Session-Id", async () => {
++  const call = await providerCall(conversation(), { model: "claude-sonnet-5-5" });
++  assert.ok(call.url.endsWith("/provider/v1/messages"));
++  assert.match(call.headers["CommandCode-Session-Id"], V4_UUID_RE);
++});
++
++test("Provider Responses shape routes to /provider/v1/responses and carries a stable v4 UUID", async () => {
++  const body = { stream: false, input: "Hi", instructions: "Be brief" };
++  const first = await providerCall(body);
++  const second = await providerCall(body);
++  assert.ok(first.url.endsWith("/provider/v1/responses"));
++  assert.match(first.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.equal(second.headers["CommandCode-Session-Id"], first.headers["CommandCode-Session-Id"]);
++});
++
++test("upstreamExtraHeaders overrides the derived CommandCode-Session-Id", async () => {
++  const call = await providerCall(conversation(), {
++    upstreamExtraHeaders: { "CommandCode-Session-Id": "operator-fixed" },
++  });
++  assert.equal(call.headers["CommandCode-Session-Id"], "operator-fixed");
++});
++
++test("Provider chat honors native CommandCode-Session-Id client header case-insensitively", async () => {
++  const a = await providerCall(conversation(), {
++    clientHeaders: { "CommandCode-Session-Id": "conv-abc-123" },
++  });
++  const sameDifferentOpening = await providerCall(conversation([], "Different opening."), {
++    clientHeaders: { "CommandCode-Session-Id": "conv-abc-123" },
++  });
++  const lowercase = await providerCall(conversation(), {
++    clientHeaders: { "commandcode-session-id": "conv-abc-123" },
++  });
++  const other = await providerCall(conversation(), {
++    clientHeaders: { "CommandCode-Session-Id": "conv-xyz-999" },
++  });
++  const unkeyed = await providerCall(conversation());
++
++  assert.match(a.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.notEqual(a.headers["CommandCode-Session-Id"], "conv-abc-123");
++  assert.equal(
++    sameDifferentOpening.headers["CommandCode-Session-Id"],
++    a.headers["CommandCode-Session-Id"]
++  );
++  assert.equal(lowercase.headers["CommandCode-Session-Id"], a.headers["CommandCode-Session-Id"]);
++  assert.notEqual(other.headers["CommandCode-Session-Id"], a.headers["CommandCode-Session-Id"]);
++  assert.notEqual(unkeyed.headers["CommandCode-Session-Id"], a.headers["CommandCode-Session-Id"]);
++});
++
++test("upstreamExtraHeaders wins over native CommandCode-Session-Id client header", async () => {
++  const call = await providerCall(conversation(), {
++    clientHeaders: { "CommandCode-Session-Id": "conv-abc-123" },
++    upstreamExtraHeaders: { "CommandCode-Session-Id": "operator-fixed" },
++  });
++  assert.equal(call.headers["CommandCode-Session-Id"], "operator-fixed");
++});
++
++test("Provider chat hashes array-form system messages and top-level system blocks", async () => {
++  const makeMsgSystem = (
++    text: string,
++    extraTurns: Array<Record<string, unknown>> = []
++  ): Record<string, unknown> => ({
++    messages: [
++      { role: "system", content: [{ type: "text", text }] },
++      { role: "user", content: "Fix the test." },
++      ...extraTurns,
++    ],
++  });
++
++  const sysA = await providerCall(makeMsgSystem("You are assistant A."));
++  const sysB = await providerCall(makeMsgSystem("You are assistant B."));
++  const sysASecondTurn = await providerCall(
++    makeMsgSystem("You are assistant A.", [
++      { role: "assistant", content: "Working on it." },
++      { role: "user", content: "Status?" },
++    ])
++  );
++
++  assert.match(sysA.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.match(sysB.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.notEqual(sysB.headers["CommandCode-Session-Id"], sysA.headers["CommandCode-Session-Id"]);
++  assert.equal(
++    sysASecondTurn.headers["CommandCode-Session-Id"],
++    sysA.headers["CommandCode-Session-Id"]
++  );
++
++  const topArray = await providerCall({
++    system: [{ type: "text", text: "System A" }],
++    messages: [{ role: "user", content: "Hello" }],
++  });
++  const topArrayB = await providerCall({
++    system: [{ type: "text", text: "System B" }],
++    messages: [{ role: "user", content: "Hello" }],
++  });
++  const topString = await providerCall({
++    system: "System B",
++    messages: [{ role: "user", content: "Hello" }],
++  });
++  assert.notEqual(
++    topArray.headers["CommandCode-Session-Id"],
++    topArrayB.headers["CommandCode-Session-Id"]
++  );
++  // Block-array and string system text normalize to the same fingerprint.
++  assert.equal(
++    topString.headers["CommandCode-Session-Id"],
++    topArrayB.headers["CommandCode-Session-Id"]
++  );
++});
++
++test("Provider Responses hashes developer/system input items and input_text parts", async () => {
++  const makeResponsesBody = (developerText: string, systemText: string) => ({
++    stream: false,
++    input: [
++      {
++        type: "message",
++        role: "developer",
++        content: [{ type: "input_text", text: developerText }],
++      },
++      {
++        type: "message",
++        role: "user",
++        content: [{ type: "input_text", text: "Hi" }],
++      },
++      {
++        type: "message",
++        role: "system",
++        content: [{ type: "input_text", text: systemText }],
++      },
++    ],
++  });
++
++  const first = await providerCall(makeResponsesBody("Rule A", "Sys A"));
++  const second = await providerCall(makeResponsesBody("Rule A", "Sys A"));
++  const diffDev = await providerCall(makeResponsesBody("Rule B", "Sys A"));
++  const diffSys = await providerCall(makeResponsesBody("Rule A", "Sys B"));
++
++  assert.ok(first.url.endsWith("/provider/v1/responses"));
++  assert.match(first.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.equal(second.headers["CommandCode-Session-Id"], first.headers["CommandCode-Session-Id"]);
++  assert.notEqual(
++    diffDev.headers["CommandCode-Session-Id"],
++    first.headers["CommandCode-Session-Id"]
++  );
++  assert.notEqual(
++    diffSys.headers["CommandCode-Session-Id"],
++    first.headers["CommandCode-Session-Id"]
++  );
++});
++
++test("Provider retry reuses the same CommandCode-Session-Id header", async () => {
++  const calls: ProviderCall[] = [];
++  globalThis.fetch = async (url, init = {}) => {
++    calls.push({
++      url: String(url),
++      headers: (init.headers || {}) as Record<string, string>,
++      body: JSON.parse(String(init.body)) as Record<string, unknown>,
++    });
++    if (calls.length === 1) {
++      return new Response(
++        JSON.stringify({
++          error: {
++            message: "Unsupported reasoning_effort. Supported values are: low, medium, high.",
++          },
++        }),
++        { status: 400, headers: { "Content-Type": "application/json" } }
++      );
++    }
++    return new Response(JSON.stringify({ ok: true }), {
++      status: 200,
++      headers: { "Content-Type": "application/json" },
++    });
++  };
++
++  await new CommandCodeExecutor().execute({
++    model: "z-ai/glm-5.3-flash",
++    stream: false,
++    credentials: { apiKey: "cc_key_a", connectionId: "conn-a" },
++    body: { messages: [{ role: "user", content: "Hi" }], reasoning_effort: "max" },
++  });
++
++  assert.equal(calls.length, 2, "expected the 400 reasoning_effort clamp to retry once");
++  assert.match(calls[0].headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.equal(
++    calls[1].headers["CommandCode-Session-Id"],
++    calls[0].headers["CommandCode-Session-Id"]
++  );
++});
++
++test("prompt_cache_key wins over the native CommandCode-Session-Id client header", async () => {
++  const key = "3F2504E0-4F89-41D3-9A0C-0305E82C3301";
++  const call = await providerCall(
++    { ...conversation(), prompt_cache_key: key },
++    { clientHeaders: { "CommandCode-Session-Id": "conv-native" } }
++  );
++  assert.equal(call.headers["CommandCode-Session-Id"], key.toLowerCase());
++});
++
++test("Native CommandCode-Session-Id header value validation", async () => {
++  const key = "3F2504E0-4F89-41D3-9A0C-0305E82C3301";
++  const uuidHeader = await providerCall(conversation(), {
++    clientHeaders: { "commandcode-session-id": key },
++  });
++  assert.equal(uuidHeader.headers["CommandCode-Session-Id"], key.toLowerCase());
++
++  const unkeyed = await providerCall(conversation());
++  const oversized = await providerCall(conversation(), {
++    clientHeaders: { "CommandCode-Session-Id": "x".repeat(257) },
++  });
++  const control = await providerCall(conversation(), {
++    clientHeaders: { "CommandCode-Session-Id": "bad\nvalue" },
++  });
++  assert.equal(
++    oversized.headers["CommandCode-Session-Id"],
++    unkeyed.headers["CommandCode-Session-Id"]
++  );
++  assert.equal(
++    control.headers["CommandCode-Session-Id"],
++    unkeyed.headers["CommandCode-Session-Id"]
++  );
++});
++
++test("Provider Claude Messages-shaped body with top-level system blocks carries a stable id", async () => {
++  const messagesBody = (systemText: string, extraTurns: Array<Record<string, unknown>> = []) => ({
++    system: [
++      { type: "text", text: systemText },
++      { type: "text", text: "Cached prefix." },
++    ],
++    messages: [{ role: "user", content: "Hi" }, ...extraTurns],
++  });
++  const a = await providerCall(messagesBody("System A"), { model: "claude-sonnet-5-5" });
++  const b = await providerCall(messagesBody("System B"), { model: "claude-sonnet-5-5" });
++  const nextTurn = await providerCall(
++    messagesBody("System A", [
++      { role: "assistant", content: "Hello." },
++      { role: "user", content: "More?" },
++    ]),
++    { model: "claude-sonnet-5-5" }
++  );
++  assert.ok(a.url.endsWith("/provider/v1/messages"));
++  assert.match(a.headers["CommandCode-Session-Id"], V4_UUID_RE);
++  assert.notEqual(b.headers["CommandCode-Session-Id"], a.headers["CommandCode-Session-Id"]);
++  assert.equal(nextTurn.headers["CommandCode-Session-Id"], a.headers["CommandCode-Session-Id"]);
++});
