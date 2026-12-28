@@ -1,57 +1,56 @@
 diff --git a/src/domain/quotaCache.ts b/src/domain/quotaCache.ts
-index f94819dbd7..268153ed4f 100644
+index 2beed7f8..90065e85 100644
 --- a/src/domain/quotaCache.ts
 +++ b/src/domain/quotaCache.ts
-@@ -48,7 +48,7 @@ import { selectAntigravityQuotaWindowNames } from "@omniroute/open-sse/services/
- import { isClaudeExtraUsageBypassingQuota } from "./claudeExtraUsageCap";
- import { filterCodexQuotaWindows } from "@omniroute/open-sse/services/codexQuotaWindowPolicy.ts";
- import { isCodexQuotaFilteringDisabled } from "@/lib/providers/codexQuotaFiltering";
--import { resolveProviderId } from "@/shared/constants/providers";
-+import { resolveProviderId, USAGE_SUPPORTED_PROVIDERS } from "@/shared/constants/providers";
- import {
-   activeClaudeResetMs,
-   claudeQuotaMatchesModel,
-@@ -945,7 +945,11 @@ function recordCompleteReading(
-  * Get cached quota entry (returns null if not cached).
-  */
- export function getQuotaCache(connectionId: string): QuotaCacheEntry | null {
+@@ -974,16 +974,14 @@ function recordCompleteReading(
+   entry.completeAt = entry.fetchedAt;
+   retireUnreportedQuotaWindows(entry.connectionId, entry.provider, entry.quotas, prior);
+ }
+-/**
+- * Get cached quota entry (returns null if not cached).
+- */
+-export function getQuotaCache(connectionId: string): QuotaCacheEntry | null {
 -  const entry = getState().cache.get(connectionId);
-+  // Read in-memory first; fall back to the persisted SQLite snapshots so
-+  // quota-aware routing sees real provider data even before the first
-+  // ProviderLimitsSync / UI write populates the in-memory cache (mirrors
-+  // getQuotaWindowStatus which already hydrates from snapshots).
-+  const entry = getState().cache.get(connectionId) || hydrateQuotaCacheFromSnapshots(connectionId);
++function getCachedQuotaEntry(connectionId: string): QuotaCacheEntry | null {
++  const { cache } = getState();
++  const entry = cache.get(connectionId);
    if (!entry) return null;
    if (entry.provider === "codex") {
-     const owner = readCodexQuotaOwner(connectionId);
-@@ -983,7 +987,9 @@ function codexSnapshotMatchesOwner(
+     const owner = getReadViewCodexOwner(connectionId, () => readCodexQuotaOwner(connectionId));
+     if (owner && (entry.codexOwnerEpoch ? entry.codexOwnerEpoch !== owner.epoch : owner.replaced)) {
+-      getState().cache.delete(connectionId);
++      cache.delete(connectionId);
+       unmarkQuotaHealthy(connectionId);
+       return null;
+     }
+@@ -991,6 +989,18 @@ export function getQuotaCache(connectionId: string): QuotaCacheEntry | null {
+   return entry;
+ }
+ 
++/**
++ * Get cached quota entry (returns null if not cached).
++ *
++ * Read in-memory first; fall back to the persisted SQLite snapshots so
++ * quota-aware routing sees real provider data even before the first
++ * ProviderLimitsSync / UI write populates the in-memory cache (mirrors
++ * getQuotaWindowStatus which already hydrates from snapshots).
++ */
++export function getQuotaCache(connectionId: string): QuotaCacheEntry | null {
++  return getCachedQuotaEntry(connectionId) ?? hydrateQuotaCacheFromSnapshots(connectionId);
++}
++
+ /**
+  * Cached quota entry, hydrated from `quota_snapshots` on a miss (#5015). Account
+  * ranking reads through this so an evicted entry is not mistaken for "no
+@@ -1107,7 +1117,10 @@ function buildQuotaEntryFromSnapshots(
  
  function hydrateQuotaCacheFromSnapshots(connectionId: string): QuotaCacheEntry | null {
    const { cache } = getState();
 -  const cached = getQuotaCache(connectionId);
-+  // Read the map directly: getQuotaCache() delegates here on a miss (#4815), so
-+  // calling it from inside this function would recurse.
-+  const cached = cache.get(connectionId) || null;
++  // Read through the owner-checked in-memory accessor, not getQuotaCache():
++  // getQuotaCache() delegates here on a miss (#5015), so calling it from
++  // inside this function would recurse.
++  const cached = getCachedQuotaEntry(connectionId);
    if (cached) return cached;
-   const codexOwner = readCodexQuotaOwner(connectionId);
- 
-@@ -1281,7 +1287,18 @@ async function refreshEntry(entry: QuotaCacheEntry) {
- 
-   try {
-     const connection = await getCachedProviderConnectionById(entry.connectionId);
--    if (!connection || connection.authType !== "oauth" || !connection.isActive) {
-+    if (!connection || !connection.isActive) {
-+      cache.delete(entry.connectionId);
-+      return;
-+    }
-+
-+    // Gate: only refresh connections we can actually get usage for. OAuth
-+    // connections always qualify; non-OAuth (apikey/cookie) connections only
-+    // when the provider has a usage fetcher (e.g. opencode-go and command-code
-+    // are apikey but getUsageForProvider resolves real windows). Without this
-+    // gate, every background tick would delete apikey entries from the cache,
-+    // so quota-aware routing would never see their data.
-+    if (connection.authType !== "oauth" && !USAGE_SUPPORTED_PROVIDERS.includes(entry.provider)) {
-       cache.delete(entry.connectionId);
-       return;
-     }
+   if (hasReadViewSnapshotMiss(connectionId)) return null;
+   const codexOwner = getReadViewCodexOwner(connectionId, () => readCodexQuotaOwner(connectionId));

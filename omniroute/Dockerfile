@@ -5,33 +5,31 @@
 # compiled, so patching .ts files on a built image does nothing.
 FROM alpine/git AS source
 RUN apk add --no-cache patch
-ARG OMNROUTE_VERSION=v3.8.55
-# v3.8.55 tag == dc272bfe1baa8171a375fb98dbb0a10e47d8e069 (verified 2026-12-09).
+ARG OMNROUTE_VERSION=v3.8.56
+# v3.8.56 tag == 1644dcc888f310047d4938f003ea535579475485 (verified 2026-12-28).
 # Tags are immutable; if a rebuild needs the exact same source, this SHA pins it.
-# NOTE: v3.8.54-hotfix.1 (d76ee27a, 2026-12-02) is a PARALLEL line on top of .54,
-# NOT an ancestor of .55. Its runtime fix (antigravity Argon entitlement for
-# Gemini 4) is already present in v3.8.55, so .55 is the correct base — do not
-# "upgrade" to the hotfix tag, it would drop everything .55 shipped.
 RUN git clone --depth 1 --branch ${OMNROUTE_VERSION} \
     https://github.com/diegosouzapw/OmniRoute.git /src
 # Add future patches here. Numeric prefixes fix the application order (the
 # `for` loop globs /patches/*.patch alphabetically).
-# NOTES as of v3.8.55:
-#  - upstream still ships its own reset-aware monthly window (fixed 25% blend,
-#    session 0.35 / weekly 0.65); patch 03 only adds the opt-in pace mode on
-#    top of those weights. `resetAwareMonthlyWeight` is still unused upstream.
-#    v3.8.55 grew the monthly area (+116 lines) but in `scoreExpiryFirstQuota`,
-#    not in `scoreResetAwareQuota`, and it still has no "pace" mode.
-#  - quotaCache still drops non-oauth entries on refresh and getQuotaCache still
-#    misses SQLite snapshots (patch 02). getQuotaCache body is a Codex
-#    owner-epoch check that returns early, and hydrateQuotaCacheFromSnapshots
-#    calls getQuotaCache on entry: the patch must hydrate on the miss and read
-#    the map directly inside the hydrator, or the two functions recurse
-#    (Maximum call stack size exceeded).
-#  - command-code usage still routes through the connection proxy; patch 05 is
-#    rebased onto that signature. v3.8.55 added PLAN_CREDIT_CAPS /
-#    PLAN_ID_ALIASES upstream (monthly cap per plan), which is a different
-#    concern from patch 05's slow-enrichment timeouts — both coexist.
+# NOTES as of v3.8.56:
+#  - patch 01 now anchors on upstream's matchesResetWindowKey() helper. Upstream
+#    still does not recognise OpenCode's `mcp_monthly` inside quotaScoring.ts
+#    (the .55 provider-specific alias lives in expiryFirstMetrics.ts and does
+#    not reach getWindowsMapQuotaWindow), so the alias is still needed.
+#  - patch 02 is now hydration-only: getQuotaCache still misses SQLite
+#    snapshots. Upstream .56 makes background refresh for API-key connections
+#    opt-in via APIKEY_QUOTA_REFRESH_ENABLED (#22007, default off); the runner
+#    sets it true to keep command-code/opencode-go quota refresh working (the
+#    old refresh half of patch 02). hydrateQuotaCacheFromSnapshots() must read
+#    through getCachedQuotaEntry() rather than getQuotaCache() or the two
+#    functions recurse (Maximum call stack size exceeded).
+#  - patch 03 still adds the opt-in pace mode on top of upstream's monthly
+#    weights; v3.8.56 still has no "pace" mode.
+#  - patch 05 still adds the slow-enrichment timeout/caching for command-code;
+#    it coexists with upstream's PLAN_CREDIT_CAPS / PLAN_ID_ALIASES.
+#  - patch 07 (CommandCode-Session-Id provider header) was dropped: upstream
+#    #23311 shipped in v3.8.56.
 # Re-check every patch with `patch --dry-run` after each upstream bump.
 COPY 01-opencode-monthly-alias.patch /patches/01-opencode-monthly-alias.patch
 COPY 02-quota-refresh-apikey.patch /patches/02-quota-refresh-apikey.patch
@@ -52,21 +50,14 @@ COPY 05-command-code-slow-enrichments.patch /patches/05-command-code-slow-enrich
 # (without it every command-code call logs $0 in analytics even though models.dev
 # prices the whole catalog). Sync stays opt-in; the user pricing table still wins.
 COPY 06-models-dev-commandcode-map.patch /patches/06-models-dev-commandcode-map.patch
-# 07 backports upstream #23311 (shipped in v3.8.56): Command Code's Provider API
-# rejects requests without a per-conversation `CommandCode-Session-Id` header
-# (400 "Missing session ID"). The id is reused from the client session (opencode's
-# x-opencode-session / x-session-affinity) or derived from the conversation prefix.
-# DROP this patch when bumping to v3.8.56 or later.
-COPY 07-command-code-session-id.patch /patches/07-command-code-session-id.patch
 RUN cd /src && for p in /patches/*.patch; do patch -p1 < "$p"; done
 
 # ── Stage 2: base (replica of the official Dockerfile's `base` stage) ──────
-# Pinned to a patch release (upstream v3.8.53): the floating `26-trixie-slim`
-# tag shipped node 26.12.0, whose bundled root store still trusts the
-# compromised eMudhra intermediates. 26.12.1 is the first 26.x that rejects them.
-# v3.8.55 bumps it to 26.13.0; keep in step with upstream so the bundled root
-# store and the base packages match the ones the release was validated against.
-FROM node:26.13.0-trixie-slim AS base
+# Pinned to a patch release (upstream v3.8.56): 26.15.1 fixes the V8 JSON.parse()
+# use-after-free (CVE-2026-143945) and supersedes the 26.12.1 eMudhra root-store
+# floor. Keep in step with upstream so the bundled root store and base packages
+# match the ones the release was validated against.
+FROM node:26.15.1-trixie-slim AS base
 WORKDIR /app
 
 # Security-patched versions of the Debian (trixie) base-image packages at build time.
@@ -172,6 +163,10 @@ ENV NODE_OPTIONS="--max-old-space-size=${OMNIROUTE_MEMORY_MB}"
 
 # Data directory inside Docker — must match the addon config map.
 ENV DATA_DIR=/app/data
+# Preserve the add-on's API-key quota refresh (command-code/opencode-go):
+# upstream .56 makes it opt-in via #22007 and defaults it off. Replaces the old
+# refresh half of patch 02; a dashboard feature-flag override still wins.
+ENV APIKEY_QUOTA_REFRESH_ENABLED=true
 RUN mkdir -p /app/data
 
 # `npm run build` (build-next-isolated -> assembleStandalone) bundles ALL runtime
@@ -196,7 +191,10 @@ USER root
 COPY --from=source --chmod=755 /src/scripts/check-permissions.sh /tmp/check-permissions.sh
 ENTRYPOINT ["/tmp/check-permissions.sh"]
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+# The first boot can run every database migration before the app answers;
+# match upstream .56's longer start period so slow migrations are not marked
+# unhealthy prematurely.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 \
   CMD ["node", "healthcheck.mjs"]
 
 CMD ["node", "dev/run-standalone.mjs"]
